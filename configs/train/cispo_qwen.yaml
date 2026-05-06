@@ -1,0 +1,48 @@
+﻿model:
+  name_or_path: Qwen/Qwen2.5-1.5B-Instruct
+  ref_name_or_path: Qwen/Qwen2.5-1.5B-Instruct
+  dtype: bfloat16
+
+dataset:
+  name: gsm8k
+  split: train
+  limit: 1024
+
+training:
+  algorithm: cispo
+  group_size: 4
+  prompts_per_rank: 1
+  reward_normalization: group
+  clip_epsilon: 0.2
+  kl_beta: 0.04
+  learning_rate: 1.0e-6
+  distributed_backend: gloo
+  gradient_accumulation_steps: 1
+  gradient_checkpointing: true
+  max_steps: 1000
+  logging_steps: 10
+  save_steps: 100
+
+generation:
+  max_new_tokens: 512
+  temperature: 0.7
+  top_p: 0.95
+  n: 4
+
+rollout:
+  engine: hf-sampling-worker
+  host: 127.0.0.1
+  port: 8765
+  request_timeout_s: 3600
+  centralized: true
+  sampling_device: cuda:0
+  old_policy_sync_interval: 10
+  checkpoint_dir: outputs/custom-cispo-qwen2.5-1.5b/policy_sync
+
+tracking:
+  swanlab:
+    enabled: true
+    project: llm-post-training-benchmark
+    experiment_name: custom-cispo-qwen2.5-1.5b
+
+output_dir: outputs/custom-cispo-qwen2.5-1.5b
