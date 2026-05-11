@@ -17,12 +17,12 @@ training:
   reward_normalization: group
   clip_epsilon: 0.2
   kl_beta: 0.04
-  learning_rate: 1.0e-6
+  learning_rate: 1.0e-5
   distributed_backend: gloo
   gradient_accumulation_steps: 1
   gradient_checkpointing: true
-  max_steps: 1000
-  logging_steps: 10
+  max_steps: 200
+  logging_steps: 1
   save_steps: 100
 
 generation:
@@ -37,6 +37,9 @@ rollout:
   port: 8765
   request_timeout_s: 3600
   centralized: true
+ async_enabled: true
+  max_staleness_steps: 10
+  prefetch_batches: 5
   sampling_device: cuda:0
   old_policy_sync_interval: 10
   checkpoint_dir: outputs/custom-cispo-qwen2.5-1.5b/policy_sync
@@ -45,6 +48,6 @@ tracking:
   swanlab:
     enabled: true
     project: llm-post-training-benchmark
-    experiment_name: custom-cispo-qwen2.5-1.5b
+    experiment_name: custom-cispo-qwen2.5-1.5b-cpuoffload
 
 output_dir: outputs/custom-cispo-qwen2.5-1.5b
