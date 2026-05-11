@@ -5,7 +5,7 @@ from pathlib import Path
 
 import yaml
 
-from src.data.math_datasets import load_math_dataset
+from src.data.math_datasets import load_local_dataset, load_math_dataset
 from src.rewards.math_rewards import math_reward
 
 
@@ -14,11 +14,19 @@ def run_trl_sft(config: dict) -> None:
     from transformers import AutoTokenizer
     from trl import SFTConfig, SFTTrainer
 
-    dataset = load_dataset(
-        config["dataset"]["name"],
-        config["dataset"].get("subset"),
-        split=config["dataset"].get("split", "train"),
-    )
+    dataset_config = config["dataset"]
+    if dataset_config.get("path"):
+        dataset = load_local_dataset(
+            dataset_config["path"],
+            split=dataset_config.get("split", "train"),
+            subset=dataset_config.get("subset"),
+        )
+    else:
+        dataset = load_dataset(
+            dataset_config["name"],
+            dataset_config.get("subset"),
+            split=dataset_config.get("split", "train"),
+        )
     tokenizer = AutoTokenizer.from_pretrained(config["model"]["name_or_path"])
     args = SFTConfig(
         output_dir=config["output_dir"],
@@ -58,6 +66,8 @@ def run_trl_grpo(config: dict) -> None:
         split=config["dataset"].get("split", "train"),
         limit=config["dataset"].get("limit"),
         tokenizer=tokenizer,
+        path=config["dataset"].get("path"),
+        subset=config["dataset"].get("subset"),
     )
     dataset = Dataset.from_list(
         [{"prompt": ex.prompt, "answer": ex.answer, "dataset": ex.dataset} for ex in examples]

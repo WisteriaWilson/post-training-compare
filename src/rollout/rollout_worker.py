@@ -17,14 +17,16 @@ def gather_token_logprobs(
     outputs = model(input_ids=input_ids, attention_mask=attention_mask)
     logits = outputs.logits[:, :-1, :]
     target_ids = input_ids[:, 1:]
-    logprobs = logits.log_softmax(dim=-1)
-    return torch.gather(logprobs, dim=-1, index=target_ids.unsqueeze(-1)).squeeze(-1)
+    target_logits = torch.gather(logits, dim=-1, index=target_ids.unsqueeze(-1)).squeeze(-1)
+    log_normalizers = torch.logsumexp(logits, dim=-1)
+    return target_logits - log_normalizers
 
 
 @dataclass
 class RolloutSample:
     prompt: str
     response: str
+    policy_step: int = 0
     prompt_ids: list[int] = field(default_factory=list)
     response_ids: list[int] = field(default_factory=list)
     old_logprobs: list[float] = field(default_factory=list)

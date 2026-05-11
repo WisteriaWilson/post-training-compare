@@ -1,8 +1,9 @@
-﻿model:
-  name_or_path: Qwen/Qwen2.5-1.5B-Instruct
+model:
+  name_or_path: models/Qwen2.5-1.5B-Instruct
 
 dataset:
-  name: openai/gsm8k
+  name: gsm8k
+  path: datasets/gsm8k
   subset: main
   split: train
 

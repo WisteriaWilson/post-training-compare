@@ -44,17 +44,71 @@ def _gsm8k_answer(raw_answer: str) -> str:
     return raw_answer.split("####")[-1].strip()
 
 
+def _dataset_loader_from_suffix(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".parquet":
+        return "parquet"
+    if suffix in {".json", ".jsonl"}:
+        return "json"
+    if suffix == ".csv":
+        return "csv"
+    raise ValueError(f"Unsupported local dataset file type: {path}")
+
+
+def _local_split_files(path: Path, split: str, subset: str | None) -> list[Path]:
+    if path.is_file():
+        return [path]
+
+    search_dirs = []
+    if subset:
+        search_dirs.append(path / subset)
+    search_dirs.append(path)
+    patterns = [
+        f"{split}-*.parquet",
+        f"{split}.parquet",
+        f"{split}-*.jsonl",
+        f"{split}.jsonl",
+        f"{split}-*.json",
+        f"{split}.json",
+        f"{split}-*.csv",
+        f"{split}.csv",
+    ]
+    for search_dir in search_dirs:
+        if not search_dir.exists():
+            continue
+        for pattern in patterns:
+            files = sorted(search_dir.glob(pattern))
+            if files:
+                return files
+    raise FileNotFoundError(f"No local dataset files found for split '{split}' under {path}")
+
+
+def load_local_dataset(path: str | Path, split: str, subset: str | None = None):
+    from datasets import load_dataset
+
+    files = _local_split_files(Path(path), split, subset)
+    loader = _dataset_loader_from_suffix(files[0])
+    data_files = {split: [file.as_posix() for file in files]}
+    return load_dataset(loader, data_files=data_files, split=split)
+
+
 def load_math_dataset(
     name: str,
     split: str = "test",
     limit: int | None = None,
     tokenizer: Any | None = None,
+    path: str | Path | None = None,
+    subset: str | None = None,
 ) -> list[MathExample]:
     from datasets import load_dataset
 
     name = name.lower()
-    if name == "gsm8k":
-        dataset = load_dataset("openai/gsm8k", "main", split=split)
+    if name in {"gsm8k", "openai/gsm8k"}:
+        dataset = (
+            load_local_dataset(path, split=split, subset=subset or "main")
+            if path
+            else load_dataset("openai/gsm8k", subset or "main", split=split)
+        )
         rows = (
             MathExample(
                 "gsm8k",

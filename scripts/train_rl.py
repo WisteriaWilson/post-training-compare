@@ -23,7 +23,6 @@ from src.rollout.rollout_worker import RolloutSample, gather_token_logprobs
 @dataclass(frozen=True)
 class RLTrainingConfig:
     model_name_or_path: str
-    ref_model_name_or_path: str | None = None
     algorithm: str = "grpo"
     group_size: int = 4
     reward_normalization: str = "group"
@@ -57,13 +56,9 @@ class CustomRLTrainer:
         if config.gradient_checkpointing:
             self.model.config.use_cache = False
             self.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-        ref_name = config.ref_model_name_or_path or config.model_name_or_path
-        self.ref_model = AutoModelForCausalLM.from_pretrained(ref_name, torch_dtype=dtype)
-        self.ref_model.eval().requires_grad_(False)
         self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=config.learning_rate)
-        self.model, self.ref_model, self.optimizer = self.accelerator.prepare(
+        self.model, self.optimizer = self.accelerator.prepare(
             self.model,
-            self.ref_model,
             self.optimizer,
         )
         self.optimizer.zero_grad(set_to_none=True)
@@ -75,12 +70,11 @@ class CustomRLTrainer:
         attention_mask: torch.Tensor,
         prompt_lengths: torch.Tensor,
         old_logprobs: torch.Tensor,
+        ref_logprobs: torch.Tensor,
         rewards: torch.Tensor,
     ) -> dict[str, float]:
         self.model.train()
         with self.accelerator.accumulate(self.model):
-            with torch.no_grad():
-                ref_logprobs = gather_token_logprobs(self.ref_model, input_ids, attention_mask)
             new_logprobs = gather_token_logprobs(self.model, input_ids, attention_mask)
             advantages = normalize_rewards(
                 rewards.to(new_logprobs.device),
@@ -89,7 +83,7 @@ class CustomRLTrainer:
             )
             output = self.loss_fn(
                 old_logprobs=old_logprobs.to(new_logprobs.device),
-                ref_logprobs=ref_logprobs,
+                ref_logprobs=ref_logprobs.to(new_logprobs.device),
                 new_logprobs=new_logprobs,
                 attention_mask=attention_mask,
                 prompt_lengths=prompt_lengths,
@@ -113,8 +107,8 @@ class CustomRLTrainer:
             "advantages_std": float(advantages.detach().float().std(unbiased=False).cpu()),
         }
 
-    def save_policy_checkpoint(self, checkpoint_dir: Path, step: int) -> Path:
-        path = checkpoint_dir / f"step-{step}" / "pytorch_model.bin"
+    def save_policy_checkpoint(self, checkpoint_dir: Path, step: int, checkpoint_name: str | None = None) -> Path:
+        path = checkpoint_dir / (checkpoint_name or f"step-{step}") / "pytorch_model.bin"
         if self.accelerator.is_main_process:
             path.parent.mkdir(parents=True, exist_ok=True)
         self.accelerator.wait_for_everyone()
@@ -167,14 +161,39 @@ def request_rollout(
     return [RolloutSample(**sample) for sample in data["samples"]]
 
 
+def request_async_rollout(
+    rollout_config: dict[str, Any],
+    train_step: int,
+    prompt_count: int,
+    generation_config: GenerationConfig,
+) -> list[RolloutSample]:
+    timeout_s = float(rollout_config.get("request_timeout_s", 3600))
+    max_staleness_steps = int(rollout_config.get("max_staleness_steps", 10))
+    payload = {
+        "train_step": train_step,
+        "prompt_count": prompt_count,
+        "generation": generation_config.__dict__,
+        "timeout_s": timeout_s,
+    }
+    while True:
+        data = _post_json(_rollout_url(rollout_config, "/next"), payload, timeout_s)
+        samples = [RolloutSample(**sample) for sample in data["samples"]]
+        if not samples_are_stale(samples, train_step, max_staleness_steps):
+            return samples
+
+
 def reload_sampling_worker(
     rollout_config: dict[str, Any],
     checkpoint_path: Path,
+    policy_step: int | None = None,
 ) -> None:
     timeout_s = float(rollout_config.get("request_timeout_s", 3600))
+    payload = {"checkpoint_path": str(checkpoint_path)}
+    if policy_step is not None:
+        payload["policy_step"] = policy_step
     _post_json(
         _rollout_url(rollout_config, "/reload"),
-        {"checkpoint_path": str(checkpoint_path)},
+        payload,
         timeout_s,
     )
 
@@ -215,7 +234,7 @@ def collate_rollout_samples(
     samples: list[RolloutSample],
     pad_token_id: int,
     device: torch.device,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     if not samples:
         raise ValueError("Cannot collate an empty rollout batch")
     whole_rows = [sample.prompt_ids + sample.response_ids for sample in samples]
@@ -223,6 +242,7 @@ def collate_rollout_samples(
     input_ids = torch.full((len(samples), max_len), pad_token_id, dtype=torch.long, device=device)
     attention_mask = torch.zeros((len(samples), max_len), dtype=torch.long, device=device)
     old_logprobs = torch.zeros((len(samples), max_len - 1), dtype=torch.float32, device=device)
+    ref_logprobs = torch.zeros((len(samples), max_len - 1), dtype=torch.float32, device=device)
     prompt_lengths = torch.zeros(len(samples), dtype=torch.long, device=device)
     rewards = torch.tensor([sample.reward for sample in samples], dtype=torch.float32, device=device)
 
@@ -231,6 +251,11 @@ def collate_rollout_samples(
             raise ValueError(
                 "response_ids and old_logprobs must have identical lengths "
                 f"for sample {row_idx}: {len(sample.response_ids)} != {len(sample.old_logprobs)}"
+            )
+        if len(sample.response_ids) != len(sample.ref_logprobs):
+            raise ValueError(
+                "response_ids and ref_logprobs must have identical lengths "
+                f"for sample {row_idx}: {len(sample.response_ids)} != {len(sample.ref_logprobs)}"
             )
         start = max_len - len(whole_ids)
         input_ids[row_idx, start:] = torch.tensor(whole_ids, dtype=torch.long, device=device)
@@ -245,7 +270,13 @@ def collate_rollout_samples(
                 dtype=torch.float32,
                 device=device,
             )
-    return input_ids, attention_mask, prompt_lengths, old_logprobs, rewards
+        if sample.ref_logprobs:
+            ref_logprobs[row_idx, logprob_start:logprob_end] = torch.tensor(
+                sample.ref_logprobs,
+                dtype=torch.float32,
+                device=device,
+            )
+    return input_ids, attention_mask, prompt_lengths, old_logprobs, ref_logprobs, rewards
 
 
 def avg_response_len(samples: list[RolloutSample]) -> float:
@@ -258,6 +289,18 @@ def reward_mean(samples: list[RolloutSample]) -> float:
     if not samples:
         return 0.0
     return sum(sample.reward for sample in samples) / len(samples)
+
+
+def min_policy_step(samples: list[RolloutSample]) -> int:
+    if not samples:
+        return 0
+    return min(sample.policy_step for sample in samples)
+
+
+def samples_are_stale(samples: list[RolloutSample], train_step: int, max_staleness_steps: int) -> bool:
+    if max_staleness_steps < 0:
+        return False
+    return train_step - min_policy_step(samples) > max_staleness_steps
 
 
 def mean_metrics(trainer: CustomRLTrainer, metrics: dict[str, float]) -> dict[str, float]:
@@ -332,6 +375,7 @@ def log_swanlab(
         {
             "train/loss": metrics["loss"],
             "train/reward_mean": metrics["reward_mean"],
+            "train/advantages_mean": metrics["advantages_mean"],
             "train/advantages_std": metrics["advantages_std"],
             "train/avg_response_len": metrics["avg_response_len"],
             "train/kl_ref": metrics["kl_ref"],
@@ -352,9 +396,10 @@ def main() -> None:
     rollout_config = config["rollout"]
     if rollout_config.get("engine") != "hf-sampling-worker":
         raise ValueError("custom RL training v1 requires rollout.engine: hf-sampling-worker")
+    async_rollout = bool(rollout_config.get("async_enabled", False))
+    max_staleness_steps = int(rollout_config.get("max_staleness_steps", 10))
     trainer_config = RLTrainingConfig(
         model_name_or_path=config["model"]["name_or_path"],
-        ref_model_name_or_path=config["model"].get("ref_name_or_path"),
         algorithm=training_config["algorithm"],
         group_size=training_config.get("group_size", 4),
         reward_normalization=training_config.get("reward_normalization", "group"),
@@ -379,6 +424,8 @@ def main() -> None:
     logging_steps = int(training_config.get("logging_steps", 10))
     save_steps = int(training_config.get("save_steps", 100))
     sync_interval = int(rollout_config.get("old_policy_sync_interval", 0))
+    if async_rollout and sync_interval <= 0 and max_staleness_steps >= 0:
+        raise ValueError("async rollout with bounded staleness requires old_policy_sync_interval > 0")
     output_dir = Path(config["output_dir"])
     save_checkpoint_dir = output_dir / "checkpoints"
     policy_checkpoint_dir = Path(rollout_config.get("checkpoint_dir", output_dir / "policy_sync"))
@@ -386,12 +433,14 @@ def main() -> None:
 
     examples: list[MathExample] = []
     cursor = 0
-    if trainer.accelerator.is_main_process:
+    if trainer.accelerator.is_main_process and not async_rollout:
         examples = load_math_dataset(
             config["dataset"]["name"],
             split=config["dataset"].get("split", "train"),
             limit=config["dataset"].get("limit"),
             tokenizer=trainer.tokenizer,
+            path=config["dataset"].get("path"),
+            subset=config["dataset"].get("subset"),
         )
         if len(examples) < global_prompt_count:
             raise ValueError(
@@ -401,17 +450,36 @@ def main() -> None:
             f"Loaded {len(examples)} examples. world_size={world_size}, "
             f"prompts_per_rank={prompts_per_rank}, group_size={trainer_config.group_size}"
         )
+    elif trainer.accelerator.is_main_process:
+        print(
+            f"Using async rollout worker. world_size={world_size}, "
+            f"prompts_per_rank={prompts_per_rank}, group_size={trainer_config.group_size}, "
+            f"max_staleness_steps={max_staleness_steps}"
+        )
 
     for step in range(1, max_steps + 1):
         global_samples: list[RolloutSample] | None = None
         rollout_reward_mean = 0.0
         if trainer.accelerator.is_main_process:
-            prompt_batch, cursor = next_prompt_batch(examples, cursor, global_prompt_count)
-            global_samples = request_rollout(rollout_config, prompt_batch, generation_config)
+            if async_rollout:
+                global_samples = request_async_rollout(
+                    rollout_config,
+                    train_step=step,
+                    prompt_count=global_prompt_count,
+                    generation_config=generation_config,
+                )
+            else:
+                prompt_batch, cursor = next_prompt_batch(examples, cursor, global_prompt_count)
+                global_samples = request_rollout(rollout_config, prompt_batch, generation_config)
             expected_samples = global_prompt_count * trainer_config.group_size
             if len(global_samples) != expected_samples:
                 raise RuntimeError(
                     f"sampling worker returned {len(global_samples)} samples, expected {expected_samples}"
+                )
+            if samples_are_stale(global_samples, step, max_staleness_steps):
+                raise RuntimeError(
+                    f"sampling worker returned stale samples from policy step "
+                    f"{min_policy_step(global_samples)} for train step {step}"
                 )
             rollout_reward_mean = reward_mean(global_samples)
 
@@ -438,11 +506,12 @@ def main() -> None:
         print(
             f"Rank {rank} training step {step}, "
             f"batch_size: {len(local_samples)}, "
-            f"reward_mean: {metrics['reward_mean']:.4f}, "
-            f"advantages_mean: {metrics['advantages_mean']:.4f}, "
+            f"policy_step: {min_policy_step(local_samples)}, "
+            f"reward_mean: {metrics['reward_mean']:.2f}, "
+            #f"advantages_mean: {metrics['advantages_mean']:.4f}, "
             f"advantages_std: {metrics['advantages_std']:.4f}, "
             f"avg_response_len: {metrics['avg_response_len']:.1f}, "
-            f"kl_ref: {metrics['kl_ref']:.6f}",
+            f"kl_ref: {metrics['kl_ref']:.4f}",
             flush=True,
         )
         if step % logging_steps == 0:
@@ -455,9 +524,9 @@ def main() -> None:
             trainer.save_policy_checkpoint(save_checkpoint_dir, step)
 
         if sync_interval > 0 and step % sync_interval == 0:
-            checkpoint_path = trainer.save_policy_checkpoint(policy_checkpoint_dir, step)
+            checkpoint_path = trainer.save_policy_checkpoint(policy_checkpoint_dir, step, checkpoint_name="latest")
             if trainer.accelerator.is_main_process:
-                reload_sampling_worker(rollout_config, checkpoint_path)
+                reload_sampling_worker(rollout_config, checkpoint_path, policy_step=step)
             trainer.accelerator.wait_for_everyone()
 
     if trainer.accelerator.is_main_process and swanlab_run is not None:

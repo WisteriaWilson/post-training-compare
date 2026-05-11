@@ -73,6 +73,8 @@ def main() -> None:
         split=config["dataset"].get("split", "test"),
         limit=config["dataset"].get("limit"),
         tokenizer=tokenizer,
+        path=config["dataset"].get("path"),
+        subset=config["dataset"].get("subset"),
     )
     if args.engine == "hf":
         engine = HFGenerationEngine(

@@ -12,6 +12,6 @@ swanlab>=0.4.0
 torch>=2.4.0
 transformers>=4.45.0
 trl>=0.21.0
-wandb>=0.18.0
+#wandb>=0.18.0
 # Optional for rollout/eval acceleration on Linux CUDA hosts:
 # vllm>=0.6.0

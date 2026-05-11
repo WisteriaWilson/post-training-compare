@@ -1,10 +1,12 @@
-﻿model:
-  name_or_path: Qwen/Qwen2.5-1.5B-Instruct
-  ref_name_or_path: Qwen/Qwen2.5-1.5B-Instruct
+model:
+  name_or_path: models/Qwen2.5-1.5B-Instruct
+  ref_name_or_path: models/Qwen2.5-1.5B-Instruct
   dtype: bfloat16
 
 dataset:
   name: gsm8k
+  path: datasets/gsm8k
+  subset: main
   split: train
   limit: 1024
 
