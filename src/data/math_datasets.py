@@ -7,7 +7,7 @@ from typing import Any
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant.  Solve the math problem. You first think about the "
-    "reasoning process in your mind and then provide the user with the answer"
+    "reasoning process in your mind and then provide the user with the answer. "
     "Put reasoning inside <think> </think> and the final answer inside <answer> </answer>."
 )
 

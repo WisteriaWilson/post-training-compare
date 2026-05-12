@@ -45,6 +45,7 @@ class HFSamplingService:
             rollout_config.get("sampling_device")
             or ("cuda" if torch.cuda.is_available() else "cpu")
         )
+        eval_config = config.get("eval", {})
         self.tokenizer = AutoTokenizer.from_pretrained(
             self.model_name_or_path,
             padding_side="left",
@@ -79,6 +80,20 @@ class HFSamplingService:
         self._async_queue: deque[list[dict[str, Any]]] = deque()
         self._async_error: Exception | None = None
         self._async_examples: list[MathExample] = []
+        self.eval_enabled = bool(eval_config.get("enabled", False))
+        self.eval_batch_size = max(1, int(eval_config.get("batch_size", 20)))
+        self.eval_examples: list[MathExample] = []
+        self.eval_generation_config = GenerationConfig(
+            max_new_tokens=int(
+                eval_config.get(
+                    "max_new_tokens",
+                    config.get("generation", {}).get("max_new_tokens", 512),
+                )
+            ),
+            temperature=0.0,
+            top_p=1.0,
+            n=1,
+        )
         if self.async_enabled:
             self._async_examples = load_math_dataset(
                 config["dataset"]["name"],
@@ -90,6 +105,18 @@ class HFSamplingService:
             )
             if not self._async_examples:
                 raise ValueError("async sampling requires a non-empty dataset")
+        if self.eval_enabled:
+            dataset_config = config["dataset"]
+            self.eval_examples = load_math_dataset(
+                dataset_config["name"],
+                split=eval_config.get("split", "test"),
+                limit=eval_config.get("num_questions", 100),
+                tokenizer=self.tokenizer,
+                path=eval_config.get("path", dataset_config.get("path")),
+                subset=eval_config.get("subset", dataset_config.get("subset")),
+            )
+            if not self.eval_examples:
+                raise ValueError("eval requires a non-empty dataset")
 
     def reload_checkpoint(self, checkpoint_path: str | Path, policy_step: int | None = None) -> None:
         path = Path(checkpoint_path)
@@ -190,6 +217,66 @@ class HFSamplingService:
             flush=True,
         )
         return samples
+
+    @torch.no_grad()
+    def evaluate(self) -> dict[str, float | int]:
+        if not self.eval_enabled:
+            raise RuntimeError("eval is disabled")
+        started = time.perf_counter()
+        reward_sum = 0.0
+        answer_correct = 0
+        format_correct = 0
+        response_token_sum = 0
+        total_examples = len(self.eval_examples)
+        with self._model_lock:
+            policy_step = self.current_policy_step
+            for start in range(0, total_examples, self.eval_batch_size):
+                examples = self.eval_examples[start : start + self.eval_batch_size]
+                encoded_prompts = self.tokenizer(
+                    [example.prompt for example in examples],
+                    return_tensors="pt",
+                    padding=True,
+                ).to(self.device)
+                outputs = self.model.generate(
+                    **encoded_prompts,
+                    do_sample=False,
+                    max_new_tokens=self.eval_generation_config.max_new_tokens,
+                    pad_token_id=self.tokenizer.pad_token_id,
+                )
+                prompt_width = encoded_prompts["input_ids"].shape[1]
+                for example, output_ids in zip(examples, outputs, strict=True):
+                    response_ids = _trim_generated_ids(
+                        output_ids[prompt_width:].tolist(),
+                        self.tokenizer.pad_token_id,
+                    )
+                    response_text = self.tokenizer.decode(response_ids, skip_special_tokens=True)
+                    reward = math_reward(response_text, example.answer)
+                    reward_sum += reward.reward
+                    answer_correct += int(reward.answer_reward > 0)
+                    format_correct += int(reward.format_reward > 0)
+                    response_token_sum += len(response_ids)
+        total = max(total_examples, 1)
+        elapsed = max(time.perf_counter() - started, 1e-9)
+        metrics: dict[str, float | int] = {
+            "reward_mean": reward_sum / total,
+            "answer_accuracy": answer_correct / total,
+            "format_accuracy": format_correct / total,
+            "avg_response_len": response_token_sum / total,
+            "tokens_per_second": response_token_sum / elapsed if response_token_sum else 0.0,
+            "total_examples": total_examples,
+            "policy_step": policy_step,
+        }
+        print(
+            f"Sampling eval, "
+            f"batch_size: {self.eval_batch_size}, "
+            f"total_examples: {total_examples}, "
+            f"policy_step: {policy_step}, "
+            f"reward_mean: {metrics['reward_mean']:.4f}, "
+            f"answer_accuracy: {metrics['answer_accuracy']:.4f}, "
+            f"format_accuracy: {metrics['format_accuracy']:.4f}",
+            flush=True,
+        )
+        return metrics
 
     def configure_async_sampler(
         self,
@@ -376,6 +463,16 @@ class SamplingRequestHandler(BaseHTTPRequestHandler):
             if self.path == "/reload":
                 self.service.reload_checkpoint(payload["checkpoint_path"], payload.get("policy_step"))
                 self._write_json({"status": "ok"})
+                return
+            if self.path == "/eval":
+                started = time.perf_counter()
+                metrics = self.service.evaluate()
+                self._write_json(
+                    {
+                        "metrics": metrics,
+                        "latency_s": time.perf_counter() - started,
+                    }
+                )
                 return
             self._write_json({"error": "not found"}, status=404)
         except Exception as exc:

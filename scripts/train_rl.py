@@ -198,6 +198,17 @@ def reload_sampling_worker(
     )
 
 
+def request_eval(
+    rollout_config: dict[str, Any],
+    eval_config: dict[str, Any],
+) -> dict[str, float | int]:
+    timeout_s = float(
+        eval_config.get("request_timeout_s", rollout_config.get("request_timeout_s", 3600))
+    )
+    data = _post_json(_rollout_url(rollout_config, "/eval"), {}, timeout_s)
+    return data["metrics"]
+
+
 def next_prompt_batch(
     examples: list[MathExample],
     cursor: int,
@@ -285,12 +296,6 @@ def avg_response_len(samples: list[RolloutSample]) -> float:
     return sum(len(sample.response_ids) for sample in samples) / len(samples)
 
 
-def reward_mean(samples: list[RolloutSample]) -> float:
-    if not samples:
-        return 0.0
-    return sum(sample.reward for sample in samples) / len(samples)
-
-
 def min_policy_step(samples: list[RolloutSample]) -> int:
     if not samples:
         return 0
@@ -359,6 +364,7 @@ def init_swanlab(
             "training": config.get("training", {}),
             "generation": config.get("generation", {}),
             "rollout": config.get("rollout", {}),
+            "eval": config.get("eval", {}),
         },
     )
 
@@ -367,7 +373,6 @@ def log_swanlab(
     swanlab_run,
     step: int,
     metrics: dict[str, float],
-    rollout_reward_mean: float,
 ) -> None:
     if swanlab_run is None:
         return
@@ -380,10 +385,31 @@ def log_swanlab(
             "train/avg_response_len": metrics["avg_response_len"],
             "train/kl_ref": metrics["kl_ref"],
             "train/clip_ratio": metrics["clip_ratio"],
-            "rollout/reward_mean": rollout_reward_mean,
         },
         step=step,
     )
+
+
+def log_eval_swanlab(
+    swanlab_run,
+    step: int,
+    metrics: dict[str, float | int],
+) -> None:
+    if swanlab_run is None:
+        return
+    swanlab_run.log({f"eval/{key}": value for key, value in metrics.items()}, step=step)
+
+
+def run_eval(
+    swanlab_run,
+    step: int,
+    rollout_config: dict[str, Any],
+    eval_config: dict[str, Any],
+) -> dict[str, float | int]:
+    metrics = request_eval(rollout_config, eval_config)
+    print(json.dumps({"step": step, "eval": metrics}, ensure_ascii=False), flush=True)
+    log_eval_swanlab(swanlab_run, step, metrics)
+    return metrics
 
 
 def main() -> None:
@@ -394,6 +420,8 @@ def main() -> None:
         config = yaml.safe_load(f)
     training_config = config["training"]
     rollout_config = config["rollout"]
+    eval_config = config.get("eval", {})
+    eval_enabled = bool(eval_config.get("enabled", False))
     if rollout_config.get("engine") != "hf-sampling-worker":
         raise ValueError("custom RL training v1 requires rollout.engine: hf-sampling-worker")
     async_rollout = bool(rollout_config.get("async_enabled", False))
@@ -456,10 +484,13 @@ def main() -> None:
             f"prompts_per_rank={prompts_per_rank}, group_size={trainer_config.group_size}, "
             f"max_staleness_steps={max_staleness_steps}"
         )
+    if eval_enabled:
+        if trainer.accelerator.is_main_process:
+            run_eval(swanlab_run, 0, rollout_config, eval_config)
+        trainer.accelerator.wait_for_everyone()
 
     for step in range(1, max_steps + 1):
         global_samples: list[RolloutSample] | None = None
-        rollout_reward_mean = 0.0
         if trainer.accelerator.is_main_process:
             if async_rollout:
                 global_samples = request_async_rollout(
@@ -481,7 +512,6 @@ def main() -> None:
                     f"sampling worker returned stale samples from policy step "
                     f"{min_policy_step(global_samples)} for train step {step}"
                 )
-            rollout_reward_mean = reward_mean(global_samples)
 
         if world_size > 1 and not dist.is_initialized():
             raise RuntimeError("torch.distributed must be initialized for multi-rank training")
@@ -518,7 +548,7 @@ def main() -> None:
             averaged = mean_metrics(trainer, metrics)
             if trainer.accelerator.is_main_process:
                 print(json.dumps({"step": step, **averaged}, ensure_ascii=False))
-                log_swanlab(swanlab_run, step, averaged, rollout_reward_mean)
+                log_swanlab(swanlab_run, step, averaged)
 
         if save_steps > 0 and step % save_steps == 0:
             trainer.save_policy_checkpoint(save_checkpoint_dir, step)
@@ -527,6 +557,8 @@ def main() -> None:
             checkpoint_path = trainer.save_policy_checkpoint(policy_checkpoint_dir, step, checkpoint_name="latest")
             if trainer.accelerator.is_main_process:
                 reload_sampling_worker(rollout_config, checkpoint_path, policy_step=step)
+                if eval_enabled:
+                    run_eval(swanlab_run, step, rollout_config, eval_config)
             trainer.accelerator.wait_for_everyone()
 
     if trainer.accelerator.is_main_process and swanlab_run is not None:

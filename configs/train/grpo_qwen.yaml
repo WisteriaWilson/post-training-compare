@@ -31,6 +31,12 @@ generation:
   top_p: 0.95
   n: 4  #numer of responses per prompt
 
+eval:
+  enabled: true
+  split: test
+  num_questions: 100
+  batch_size: 20
+
 rollout:
   engine: hf-sampling-worker
   host: 127.0.0.1
