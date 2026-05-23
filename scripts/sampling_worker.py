@@ -94,6 +94,10 @@ class HFSamplingService:
             top_p=1.0,
             n=1,
         )
+        self._eval_lock = threading.Lock()
+        self._eval_thread: threading.Thread | None = None
+        self._eval_results: deque[dict[str, float | int]] = deque()
+        self._eval_error: str | None = None
         if self.async_enabled:
             self._async_examples = load_math_dataset(
                 config["dataset"]["name"],
@@ -217,6 +221,45 @@ class HFSamplingService:
             flush=True,
         )
         return samples
+
+    def start_eval_async(self) -> dict[str, Any]:
+        if not self.eval_enabled:
+            raise RuntimeError("eval is disabled")
+        with self._eval_lock:
+            if self._eval_thread is not None and self._eval_thread.is_alive():
+                return {
+                    "started": False,
+                    "running": True,
+                    "queued_results": len(self._eval_results),
+                }
+            self._eval_error = None
+            self._eval_thread = threading.Thread(target=self._eval_loop, daemon=True)
+            self._eval_thread.start()
+            return {
+                "started": True,
+                "running": True,
+                "queued_results": len(self._eval_results),
+            }
+
+    def pop_eval_result(self) -> dict[str, Any]:
+        with self._eval_lock:
+            if self._eval_results:
+                return {"ready": True, "metrics": self._eval_results.popleft()}
+            if self._eval_error is not None:
+                error = self._eval_error
+                self._eval_error = None
+                return {"ready": True, "error": error}
+            running = self._eval_thread is not None and self._eval_thread.is_alive()
+            return {"ready": False, "running": running}
+
+    def _eval_loop(self) -> None:
+        try:
+            metrics = self.evaluate()
+            with self._eval_lock:
+                self._eval_results.append(metrics)
+        except Exception as exc:
+            with self._eval_lock:
+                self._eval_error = str(exc)
 
     @torch.no_grad()
     def evaluate(self) -> dict[str, float | int]:
@@ -473,6 +516,13 @@ class SamplingRequestHandler(BaseHTTPRequestHandler):
                         "latency_s": time.perf_counter() - started,
                     }
                 )
+                return
+            if self.path == "/eval_async":
+                status = self.service.start_eval_async()
+                self._write_json(status)
+                return
+            if self.path == "/eval_result":
+                self._write_json(self.service.pop_eval_result())
                 return
             self._write_json({"error": "not found"}, status=404)
         except Exception as exc:

@@ -17,7 +17,7 @@ training:
   reward_normalization: group
   clip_epsilon: 0.2
   kl_beta: 0.04
-  learning_rate: 1.0e-5
+  learning_rate: 1.0e-6
   distributed_backend: gloo
   gradient_accumulation_steps: 1
   gradient_checkpointing: true
@@ -31,6 +31,13 @@ generation:
   top_p: 0.95
   n: 4
 
+eval:
+  enabled: true
+  split: test
+  num_questions: 100
+  batch_size: 20
+
+
 rollout:
   engine: hf-sampling-worker
   host: 127.0.0.1
@@ -38,7 +45,7 @@ rollout:
   request_timeout_s: 3600
   centralized: true
  async_enabled: true
-  max_staleness_steps: 10
+  max_staleness_steps: 14
   prefetch_batches: 5
   sampling_device: cuda:0
   old_policy_sync_interval: 10

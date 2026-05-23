@@ -198,14 +198,26 @@ def reload_sampling_worker(
     )
 
 
-def request_eval(
+def start_eval_async(
     rollout_config: dict[str, Any],
     eval_config: dict[str, Any],
-) -> dict[str, float | int]:
+) -> dict[str, Any]:
     timeout_s = float(
         eval_config.get("request_timeout_s", rollout_config.get("request_timeout_s", 3600))
     )
-    data = _post_json(_rollout_url(rollout_config, "/eval"), {}, timeout_s)
+    return _post_json(_rollout_url(rollout_config, "/eval_async"), {}, timeout_s)
+
+
+def request_eval_result(
+    rollout_config: dict[str, Any],
+    eval_config: dict[str, Any],
+) -> dict[str, float | int] | None:
+    timeout_s = float(
+        eval_config.get("request_timeout_s", rollout_config.get("request_timeout_s", 3600))
+    )
+    data = _post_json(_rollout_url(rollout_config, "/eval_result"), {}, timeout_s)
+    if not data.get("ready", False):
+        return None
     return data["metrics"]
 
 
@@ -400,16 +412,17 @@ def log_eval_swanlab(
     swanlab_run.log({f"eval/{key}": value for key, value in metrics.items()}, step=step)
 
 
-def run_eval(
+def maybe_log_eval_result(
     swanlab_run,
-    step: int,
     rollout_config: dict[str, Any],
     eval_config: dict[str, Any],
-) -> dict[str, float | int]:
-    metrics = request_eval(rollout_config, eval_config)
-    print(json.dumps({"step": step, "eval": metrics}, ensure_ascii=False), flush=True)
-    log_eval_swanlab(swanlab_run, step, metrics)
-    return metrics
+) -> None:
+    metrics = request_eval_result(rollout_config, eval_config)
+    if metrics is None:
+        return
+    eval_step = int(metrics["policy_step"])
+    print(json.dumps({"step": eval_step, "eval": metrics}, ensure_ascii=False), flush=True)
+    log_eval_swanlab(swanlab_run, eval_step, metrics)
 
 
 def main() -> None:
@@ -486,7 +499,7 @@ def main() -> None:
         )
     if eval_enabled:
         if trainer.accelerator.is_main_process:
-            run_eval(swanlab_run, 0, rollout_config, eval_config)
+            start_eval_async(rollout_config, eval_config)
         trainer.accelerator.wait_for_everyone()
 
     for step in range(1, max_steps + 1):
@@ -549,6 +562,8 @@ def main() -> None:
             if trainer.accelerator.is_main_process:
                 print(json.dumps({"step": step, **averaged}, ensure_ascii=False))
                 log_swanlab(swanlab_run, step, averaged)
+                if eval_enabled:
+                    maybe_log_eval_result(swanlab_run, rollout_config, eval_config)
 
         if save_steps > 0 and step % save_steps == 0:
             trainer.save_policy_checkpoint(save_checkpoint_dir, step)
@@ -558,7 +573,7 @@ def main() -> None:
             if trainer.accelerator.is_main_process:
                 reload_sampling_worker(rollout_config, checkpoint_path, policy_step=step)
                 if eval_enabled:
-                    run_eval(swanlab_run, step, rollout_config, eval_config)
+                    start_eval_async(rollout_config, eval_config)
             trainer.accelerator.wait_for_everyone()
 
     if trainer.accelerator.is_main_process and swanlab_run is not None:
