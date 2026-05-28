@@ -16,6 +16,7 @@ runs/*
 !runs/.gitkeep
 plots/*
 !plots/.gitkeep
+!plots/*.png
 reports/*
 !reports/.gitkeep
 wandb/
