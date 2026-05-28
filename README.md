@@ -37,48 +37,32 @@ The implementation uses asynchronous, bounded-staleness rollouts: the inference 
 
 For each prompt, the sampler draws a group of completions. Rewards are normalized within each group by default:
 
-$$
+```math
 A_{i,t}=A_i = \frac{r_i - mean(r^G_{i=1})} { std(r^G_{i=1})}
-$$
+```
 
 The reference KL uses the implementation approximation:
 
-$$
+```math
 \mathrm{KL}(\pi_{ref} \| \pi_{\theta}) ~= \frac{\pi_{ref}}{\pi_{\theta}} - \log \frac{\pi_{ref}}{\pi_{\theta}} - 1
-$$
+```
 
 **GRPO** applies PPO-style clipping at token level. It is a simple and stable group-relative baseline, but the token-level ratio can react strongly to local token probability changes even though the reward is assigned to the whole completion. In the current runs, GRPO tends to produce shorter responses than GSPO and CISPO.
 
-$$
+```math
 \begin{aligned}
-\rho_{i,t} &=
-\frac{\pi_\theta(o_{i,t}\mid q,o_{i,<t})}
-{\pi_{old}(o_{i,t}\mid q,o_{i,<t})} \\
-J(\theta) &=
-\frac{1}{G} \sum_{i=1}^G \frac{1}{|o_i|}
-\sum_{t=1}^{|o_i|}
-\left[
-\min\left(
-\rho_{i,t} A_{i,t},
-\mathrm{clip}(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_{i,t}
-\right)
-- \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
-\right]
+\rho_{i,t} &=\frac{\pi_\theta(o_{i,t}\mid q,o_{i,<t})}{\pi_{old}(o_{i,t}\mid q,o_{i,<t})} \\
+J(\theta) &=\frac{1}{G} \sum_{i=1}^G \frac{1}{|o_i|}\sum_{t=1}^{|o_i|}\left[\min\left(\rho_{i,t} A_{i,t},
+\mathrm{clip}(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_{i,t}\right)-\beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})\right]
 \end{aligned}
-$$
+```
 
 **GSPO** moves the ratio to sequence level to better align the policy update with sequence-level rewards. Its KL term is also sequence-averaged in this implementation, instead of being applied as an independent token-level objective term. This length-normalized sequence ratio and sequence KL reduce sensitivity to individual token spikes and avoid scaling the objective directly with response length. In the current runs, GSPO tends to preserve longer reasoning than GRPO.
 
-$$
+```math
 \begin{aligned}
-s_i(\theta) &=
-\left[
-\frac{\pi_\theta(o_i\mid q)}
-{\pi_{old}(o_i\mid q)}
-\right]^{\frac{1}{|o_i|}} \\
-J(\theta) &=
-\frac{1}{G} \sum_{i=1}^G
-\left[
+s_i(\theta) &=\left[\frac{\pi_\theta(o_i\mid q)}{\pi_{old}(o_i\mid q)}\right]^{\frac{1}{|o_i|}} \\
+J(\theta) &=\frac{1}{G} \sum_{i=1}^G\left[
 \min\left(
 s_i(\theta) A_{i,t},
 \mathrm{clip}(s_i(\theta), 1-\epsilon, 1+\epsilon) A_{i,t}
@@ -86,11 +70,11 @@ s_i(\theta) A_{i,t},
 - \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
 \right]
 \end{aligned}
-$$
+```
 
 **CISPO** uses an upper-capped token ratio in the policy objective. It targets the over-clipping problem where two-sided PPO-style clipping can suppress useful positive learning signal, while still capping overly large token updates. In the current runs, CISPO also favors longer responses and gives the strongest evaluation accuracy in this setting.
 
-$$
+```math
 \begin{aligned}
 J(\theta) &=
 \frac{1}{\sum_{i=1}^G |o_i|}
@@ -103,7 +87,7 @@ A_{i,t}\log \pi_\theta(o_{i,t}\mid q,o_{i,<t})
 - \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
 \right]
 \end{aligned}
-$$
+```
 
 ## Dataset And Reward
 

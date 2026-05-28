@@ -37,19 +37,19 @@ flowchart LR
 
 对于每个 prompt，sampler 会采样一组回答。默认情况下，rewards 在 group 内进行归一化：
 
-$$
+```math
 A_{i,t}=A_i = \frac{r_i - mean(r^G_{i=1})} { std(r^G_{i=1})}
-$$
+```
 
 Reference KL 使用的近似形式：
 
-$$
+```math
 \mathrm{KL}(\pi_{ref} \| \pi_{\theta}) ~= \frac{\pi_{ref}}{\pi_{\theta}} - \log \frac{\pi_{ref}}{\pi_{\theta}} - 1
-$$
+```
 
 **GRPO** 在 token level 应用 PPO-style clipping。它是一个简单且稳定的 group-relative baseline，但 token-level ratio 会对局部 token 概率变化较敏感，而 reward 实际上分配给整个句子的。在当前实验中，GRPO 生成的 responses 通常比 GSPO 和 CISPO 更短。
 
-$$
+```math
 \begin{aligned}
 \rho_{i,t} &=
 \frac{\pi_\theta(o_{i,t}\mid q,o_{i,<t})}
@@ -65,11 +65,11 @@ J(\theta) &=
 - \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
 \right]
 \end{aligned}
-$$
+```
 
 **GSPO** 将 ratio 移到 sequence level，以便让 policy update 更贴近 sequence-level rewards。在当前实现中，它的 KL 项也采用 sequence-averaged KL，而不是作为 token-level应用。Length-normalized sequence ratio 与 sequence KL 能降低单个 token spike 的影响，并避免 objective 直接随 response length 放大。在当前实验中，GSPO 相比 GRPO 更倾向于保留较长 reasoning。
 
-$$
+```math
 \begin{aligned}
 s_i(\theta) &=
 \left[
@@ -86,11 +86,11 @@ s_i(\theta) A_{i,t},
 - \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
 \right]
 \end{aligned}
-$$
+```
 
 **CISPO** 在 policy objective 中使用有上界的 token ratio。它针对 two-sided PPO-style clipping 可能过度压制有效正向学习信号的问题，同时仍然限制过大的更新。在当前实验中，CISPO 也偏向较长 responses，并在该 setting 下取得最强 evaluation accuracy。
 
-$$
+```math
 \begin{aligned}
 J(\theta) &=
 \frac{1}{\sum_{i=1}^G |o_i|}
@@ -103,7 +103,7 @@ A_{i,t}\log \pi_\theta(o_{i,t}\mid q,o_{i,<t})
 - \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
 \right]
 \end{aligned}
-$$
+```
 
 ## Dataset 与 Reward
 
