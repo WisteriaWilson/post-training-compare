@@ -51,7 +51,7 @@ The reference KL uses the implementation approximation:
 
 ```math
 \begin{aligned}
-\rho_{i,t} &=\frac{\pi_\theta(o_{i,t}\mid q,o_{i<t})}{\pi_{old}(o_{i,t}\mid q,o_{i<t})} \\
+\rho_{i,t} &=\frac{\pi_\theta(o_{i,t}\mid q,o_{i\lt t})}{\pi_{old}(o_{i,t}\mid q,o_{i\lt t})} \\
 J(\theta) &=\frac{1}{G} \sum_{i=1}^G \frac{1}{|o_i|}\sum_{t=1}^{|o_i|}\left[\min\left(\rho_{i,t} A_{i,t},
 \mathrm{clip}(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_{i,t}\right)-\beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})\right]
 \end{aligned}
@@ -83,7 +83,7 @@ J(\theta) &=
 \mathrm{sg}\left[
 \mathrm{clip}(\rho_{i,t}, 1+\epsilon)
 \right]
-A_{i,t}\log \pi_\theta(o_{i,t}\mid q,o_{i<t})
+A_{i,t}\log \pi_\theta(o_{i,t}\mid q,o_{i\lt t})
 - \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
 \right]
 \end{aligned}
