@@ -29,6 +29,9 @@ class RLTrainingConfig:
     clip_epsilon: float = 0.2
     kl_beta: float = 0.04
     learning_rate: float = 1e-6
+    lr_scheduler: str | None = None
+    min_learning_rate: float = 0.0
+    max_steps: int = 1000
     dtype: str = "bfloat16"
     gradient_checkpointing: bool = True
     gradient_accumulation_steps: int = 1
@@ -57,12 +60,39 @@ class CustomRLTrainer:
             self.model.config.use_cache = False
             self.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=config.learning_rate)
-        self.model, self.optimizer = self.accelerator.prepare(
-            self.model,
-            self.optimizer,
+        lr_scheduler_name = config.lr_scheduler.lower() if config.lr_scheduler else None
+        optimizer_steps = max(
+            1,
+            (config.max_steps + config.gradient_accumulation_steps - 1)
+            // config.gradient_accumulation_steps,
         )
+        if lr_scheduler_name in (None, "", "constant"):
+            self.lr_scheduler = None
+        elif lr_scheduler_name == "cosine":
+            self.lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+                self.optimizer,
+                T_max=optimizer_steps,
+                eta_min=config.min_learning_rate,
+            )
+        else:
+            raise ValueError(f"Unsupported lr_scheduler: {config.lr_scheduler}")
+        if self.lr_scheduler is None:
+            self.model, self.optimizer = self.accelerator.prepare(
+                self.model,
+                self.optimizer,
+            )
+        else:
+            self.model, self.optimizer, self.lr_scheduler = self.accelerator.prepare(
+                self.model,
+                self.optimizer,
+                self.lr_scheduler,
+            )
         self.optimizer.zero_grad(set_to_none=True)
         self.loss_fn = get_loss_fn(config.algorithm)
+
+    def current_learning_rate(self) -> float:
+        optimizer = getattr(self.optimizer, "optimizer", self.optimizer)
+        return float(optimizer.param_groups[0]["lr"])
 
     def train_batch(
         self,
@@ -74,6 +104,7 @@ class CustomRLTrainer:
         rewards: torch.Tensor,
     ) -> dict[str, float]:
         self.model.train()
+        learning_rate = self.current_learning_rate()
         with self.accelerator.accumulate(self.model):
             new_logprobs = gather_token_logprobs(self.model, input_ids, attention_mask)
             advantages = normalize_rewards(
@@ -94,6 +125,8 @@ class CustomRLTrainer:
             self.accelerator.backward(output.loss)
             if self.accelerator.sync_gradients:
                 self.optimizer.step()
+                if self.lr_scheduler is not None:
+                    self.lr_scheduler.step()
                 self.optimizer.zero_grad(set_to_none=True)
         return {
             "loss": float(output.loss.detach().cpu()),
@@ -103,6 +136,7 @@ class CustomRLTrainer:
             "reward_mean": float(rewards.detach().float().mean().cpu()),
             "reward_min": float(rewards.detach().float().min().cpu()),
             "reward_max": float(rewards.detach().float().max().cpu()),
+            "lr": learning_rate,
             "advantages_mean": float(advantages.detach().float().mean().cpu()),
             "advantages_std": float(advantages.detach().float().std(unbiased=False).cpu()),
         }
@@ -328,6 +362,7 @@ def mean_metrics(trainer: CustomRLTrainer, metrics: dict[str, float]) -> dict[st
             metrics["clip_ratio"],
             metrics["mean_ratio"],
             metrics["reward_mean"],
+            metrics["lr"],
             metrics["advantages_mean"],
             metrics["advantages_std"],
             metrics["avg_response_len"],
@@ -336,7 +371,7 @@ def mean_metrics(trainer: CustomRLTrainer, metrics: dict[str, float]) -> dict[st
         device=trainer.accelerator.device,
     )
     gathered = trainer.accelerator.gather_for_metrics(values)
-    gathered = gathered.view(-1, 8)
+    gathered = gathered.view(-1, 9)
     means = gathered.mean(dim=0).cpu().tolist()
     return {
         "loss": means[0],
@@ -344,9 +379,10 @@ def mean_metrics(trainer: CustomRLTrainer, metrics: dict[str, float]) -> dict[st
         "clip_ratio": means[2],
         "mean_ratio": means[3],
         "reward_mean": means[4],
-        "advantages_mean": means[5],
-        "advantages_std": means[6],
-        "avg_response_len": means[7],
+        "lr": means[5],
+        "advantages_mean": means[6],
+        "advantages_std": means[7],
+        "avg_response_len": means[8],
     }
 
 
@@ -392,7 +428,6 @@ def log_swanlab(
         {
             "train/loss": metrics["loss"],
             "train/reward_mean": metrics["reward_mean"],
-            "train/advantages_mean": metrics["advantages_mean"],
             "train/advantages_std": metrics["advantages_std"],
             "train/avg_response_len": metrics["avg_response_len"],
             "train/kl_ref": metrics["kl_ref"],
@@ -400,6 +435,16 @@ def log_swanlab(
         },
         step=step,
     )
+
+
+def log_lr_swanlab(
+    swanlab_run,
+    step: int,
+    learning_rate: float,
+) -> None:
+    if swanlab_run is None:
+        return
+    swanlab_run.log({"train/lr": learning_rate}, step=step)
 
 
 def log_eval_swanlab(
@@ -439,6 +484,7 @@ def main() -> None:
         raise ValueError("custom RL training v1 requires rollout.engine: hf-sampling-worker")
     async_rollout = bool(rollout_config.get("async_enabled", False))
     max_staleness_steps = int(rollout_config.get("max_staleness_steps", 10))
+    max_steps = int(training_config.get("max_steps", 1000))
     trainer_config = RLTrainingConfig(
         model_name_or_path=config["model"]["name_or_path"],
         algorithm=training_config["algorithm"],
@@ -447,6 +493,9 @@ def main() -> None:
         clip_epsilon=float(training_config.get("clip_epsilon", 0.2)),
         kl_beta=float(training_config.get("kl_beta", 0.04)),
         learning_rate=float(training_config.get("learning_rate", 1e-6)),
+        lr_scheduler=training_config.get("lr_scheduler"),
+        min_learning_rate=float(training_config.get("min_learning_rate", 0.0)),
+        max_steps=max_steps,
         dtype=config["model"].get("dtype", "bfloat16"),
         gradient_checkpointing=training_config.get("gradient_checkpointing", True),
         gradient_accumulation_steps=training_config.get("gradient_accumulation_steps", 1),
@@ -461,7 +510,6 @@ def main() -> None:
     world_size = trainer.accelerator.num_processes
     rank = trainer.accelerator.process_index
     global_prompt_count = prompts_per_rank * world_size
-    max_steps = int(training_config.get("max_steps", 1000))
     logging_steps = int(training_config.get("logging_steps", 10))
     save_steps = int(training_config.get("save_steps", 100))
     sync_interval = int(rollout_config.get("old_policy_sync_interval", 0))
@@ -546,6 +594,8 @@ def main() -> None:
         )
         metrics = trainer.train_batch(*batch)
         metrics["avg_response_len"] = avg_response_len(local_samples)
+        if trainer.accelerator.is_main_process:
+            log_lr_swanlab(swanlab_run, step, metrics["lr"])
         print(
             f"Rank {rank} training step {step}, "
             f"batch_size: {len(local_samples)}, "

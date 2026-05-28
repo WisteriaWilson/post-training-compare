@@ -1,77 +1,196 @@
-﻿# LLM Post-Training Benchmark
+# LLM Post-Training Benchmark
 
-A clean-room LLM post-training benchmark and training-system scaffold for comparing SFT, GRPO, GSPO, and CISPO on math reasoning tasks.
+Custom LLM RL post-training reproduction and comparison framework for math reasoning. This repo focuses on a minimal, inspectable implementation of **GRPO**, **GSPO**, and **CISPO** on **GSM8K**, with async rollout, policy synchronization, distributed training, and evaluation.
 
-The project intentionally uses a hybrid design:
+## Training Framework
 
-- Custom core trainer and losses for GRPO / GSPO / CISPO.
-- TRL only as a baseline/reference layer, not as the main implementation.
-- vLLM as an optional rollout/evaluation engine, not part of backpropagation.
-- Accelerate + DeepSpeed for distributed training.
-- Ray is out of scope for v1 and reserved for future multi-engine or multi-node work.
+```mermaid
+flowchart LR
+    P["Input prompts"]
+
+    subgraph I["Inference engine"]
+        I1["Load policy"]
+        I2["Generate responses"]
+        I3["Compute rewards and logprobs"]
+        I1 --> I2 --> I3
+    end
+
+    subgraph T["Training engine"]
+        T1["Build rollout batch"]
+        T2["Compute RL loss"]
+        T3["Update policy"]
+        T1 --> T2 --> T3
+    end
+
+    P --> I1
+    I3 -- "rollout samples" --> T1
+    T3 -- "updated policy" --> I1
+```
+
+The system separates training from inference. Prompts enter the inference engine, which samples responses and returns rollout samples with rewards plus old/reference logprobs. The training engine consumes those samples, runs distributed policy optimization with Accelerate + DeepSpeed, updates the policy, and syncs the latest policy back to the inference engine.
+
+The implementation uses asynchronous, bounded-staleness rollouts: the inference worker samples with the latest synced policy, while the trainer corrects updates using old-policy logprobs.
+
+## Algorithms
+
+For each prompt, the sampler draws a group of completions. Rewards are normalized within each group by default:
+
+$$
+A_{i,t}=A_i = \frac{r_i - mean(r^G_{i=1})} { std(r^G_{i=1})}
+$$
+
+The reference KL uses the implementation approximation:
+
+$$
+KL(\pi_{ref} || \pi_{\theta}) ~= \frac{\pi_{ref}}{\pi_{\theta}} - \log \frac{\pi_{ref}}{\pi_{\theta}} - 1
+$$
+
+**GRPO** applies PPO-style clipping at token level. It is a simple and stable group-relative baseline, but the token-level ratio can react strongly to local token probability changes even though the reward is assigned to the whole completion. In the current runs, GRPO tends to produce shorter responses than GSPO and CISPO.
+
+$$
+\begin{aligned}
+\rho_{i,t} &= \frac{\pi_\theta(o_{i,t}|q,o_{i<t})}{\pi_{old}(o_{i,t}|q,o_{i<t}}\\
+J(\theta) &= \frac{1}{G} \sum_{i=1}^G \frac{1}{|o_i|}\sum_{t=1}^{|o_i|} \{min[\rho_{i,t} A_{i,t}, clip(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_{i,t}] - \beta KL(\pi_{ref} || \pi_{\theta})\}
+\end{aligned}
+$$
+
+**GSPO** moves the ratio to sequence level to better align the policy update with sequence-level rewards. Its KL term is also sequence-averaged in this implementation, instead of being applied as an independent token-level objective term. This length-normalized sequence ratio and sequence KL reduce sensitivity to individual token spikes and avoid scaling the objective directly with response length. In the current runs, GSPO tends to preserve longer reasoning than GRPO.
+
+$$
+\begin{aligned}
+s_{i}(\theta) &= [\frac{\pi_\theta(o_{i,t}|q)}{\pi_{old}(o_{i,t}|q)}]^{\frac{1}{|o_i|}}\\
+J(\theta) &= \frac{1}{G} \sum_{i=1}^G  \{min[s_{i}(\theta) A_{i,t}, clip(s_{i}(\theta), 1-\epsilon, 1+\epsilon) A_{i,t}] - \beta KL(\pi_{ref} || \pi_{\theta})\}
+\end{aligned}
+$$
+
+**CISPO** uses an upper-capped token ratio in the policy objective. It targets the over-clipping problem where two-sided PPO-style clipping can suppress useful positive learning signal, while still capping overly large token updates. In the current runs, CISPO also favors longer responses and gives the strongest evaluation accuracy in this setting.
+
+$$
+\begin{aligned}
+J(\theta) &=   \frac{1}{\sum_{i=1}^G|o_i|}\sum_{i=1}^G\sum_{t=1}^{|o_i|} \{sg[clip(\rho_{i,t}, 1+\epsilon)] A_{i,t}\ln \pi_\theta(o_{i,t}|q,o_{i<t})  - \beta KL(\pi_{ref} || \pi_{\theta})\}
+\end{aligned}
+$$
+
+## Dataset And Reward
+
+The current experiments use local **GSM8K** data from `datasets/gsm8k`. Prompts ask the model to place reasoning in `<think>...</think>` and the final answer in `<answer>...</answer>`.
+
+Reward is computed by `src/rewards/math_rewards.py`:
+
+- Format reward: `+1.25` if both required tags exist, otherwise `-1.0`.
+- Answer reward: `+1.0` if the final number inside `<answer>` matches the gold answer, otherwise `-1.0`.
+- Total reward: `format_reward + answer_reward`.
+
+## Results
+
+### Experiment Setup
+
+| Item | Setting |
+| --- | --- |
+| Hardware | 3 x AutoDL vGPU-32G |
+| Sampling GPU | GPU0 |
+| Training GPUs | GPU1 / GPU2 |
+| Training backend | Accelerate + DeepSpeed ZeRO-2 |
+| Training steps | 150 steps |
+| Wall-clock time | About 40 minutes |
+
+![GSM8K eval metrics at lr=5e-7](plots/eval_metrics_lr5e-7.png)
+
+The plotted curves are evaluation metrics, not per-batch training metrics. Evaluation is run after policy sync, every 10 training steps in these runs.
+
+Main findings from the current GSM8K runs:
+
+- **CISPO is strongest in the current setting**: at lr=5e-7, CISPO reaches 0.70 answer accuracy at step 150, ahead of GSPO 0.6375 and GRPO 0.625.
+- **All three methods quickly learn output format**: format accuracy rises from about 0.775 to roughly 0.98-1.00.
+- **Response length differs by algorithm**: CISPO and GSPO produce longer responses, while GRPO trends shorter.
+- **lr=1e-6 improves peak accuracy but is less smooth**: CISPO reaches 0.76 peak answer accuracy in the plotted window.
+
+See detailed report: [reports/gsm8k_results.md](reports/gsm8k_results.md)
+
+## Quick Start
+We recommend using uv for dependency management.
+Create virtual environment with Python 3.10：
+```bash
+
+uv venv grpo --python 3.10
+source grpo/bin/activate
+```
+
+
+Install dependencies:
+
+```bash
+uv pip install -r requirements.txt
+```
+
+Download the GSM8K and Qwen2.5-1.5B-Instruct model:
+
+```bash
+git clone https://huggingface.co/datasets/openai/gsm8k
+git clone https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct models/Qwen2.5-1.5B-Instruct
+```
+Optional:
+```bash
+#clear the output
+rm -rf ./output
+#swanlab login
+swanlab login
+```
+
+Start the sampling worker on 1 GPU:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=. python scripts/sampling_worker.py --config configs/train/grpo_qwen.yaml
+```
+
+Run custom RL training on 2 GPU:
+
+```bash
+CUDA_VISIBLE_DEVICES=1,2 accelerate launch --config_file configs/accelerate/deepspeed_zero2.yaml scripts/train_rl.py --config configs/train/grpo_qwen.yaml
+```
+
+Switch algorithms by using:
+
+```bash
+configs/train/grpo_qwen.yaml
+configs/train/gspo_qwen.yaml
+configs/train/cispo_qwen.yaml
+```
+
+
 
 ## Repository Layout
 
 ```text
 src/
-  algorithms/      # custom GRPO, GSPO, CISPO losses
-  data/            # GSM8K, MATH500, SVAMP adapters
-  inference/       # HF and vLLM generation engines
-  rewards/         # format and math-answer rewards
-  rollout/         # rollout schema and workers
+  algorithms/      GRPO, GSPO, CISPO losses
+  data/            GSM8K / math dataset adapters and prompt formatting
+  inference/       HF and vLLM generation interfaces
+  rewards/         math answer and format reward
+  rollout/         rollout sample schema and logprob helpers
+scripts/
+  sampling_worker.py   HTTP rollout, async prefetch, policy reload, eval
+  train_rl.py          custom RL trainer 
+plots/
+  *.png                summary figures
 configs/
-  accelerate/      # Accelerate launch configs
-  deepspeed/       # DeepSpeed ZeRO configs
-  eval/            # eval configs
-  train/           # train configs
-scripts/           # command-line entrypoints
-tests/             # unit and smoke tests
+  train/               algorithm configs
+  accelerate/          distributed launch configs
+  deepspeed/           ZeRO configs
 ```
 
-## Quick Start
+## References And Acknowledgements
 
-Install core dependencies:
+This project is built on ideas and resources from the open LLM community. Thanks to:
 
-```bash
-pip install -r requirements.txt
-```
-
-Run unit tests:
-
-```bash
-pytest -q
-```
-
-Run HF evaluation:
-
-```bash
-python scripts/eval_model.py --config configs/eval/qwen2_5_1_5b.yaml --engine hf
-python scripts/eval_model.py --config configs/eval/qwen2_5_1_5b.yaml --engine vllm-server
-```
-
-Run custom RL training with Accelerate:
-
-```bash
-accelerate launch --config_file configs/accelerate/deepspeed_zero2.yaml scripts/train_rl.py --config configs/train/grpo_qwen.yaml
-```
-
-Run TRL baselines:
-
-```bash
-python scripts/train_trl.py sft --config configs/train/sft_qwen.yaml
-python scripts/train_trl.py grpo --config configs/train/trl_grpo_qwen.yaml
-```
-
-## Current Status
-
-This initial version provides the project skeleton, tested loss functions, reward parsing, dataset adapters, inference-engine interfaces, and runnable CLI scaffolds. It is designed to be extended with real large-model runs on a Linux CUDA host.
-
-## Metrics
-
-The intended benchmark report includes accuracy, format accuracy, average reward, KL, clip ratio, tokens/sec, GPU hours, and peak GPU memory.
+- [DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models](https://arxiv.org/abs/2402.03300) for GRPO.
+- [Group Sequence Policy Optimization](https://arxiv.org/abs/2507.18071) for GSPO.
+- [MiniMax-M1: Scaling Test-Time Compute Efficiently with Lightning Attention](https://arxiv.org/abs/2506.13585) for CISPO.
+- [MiniMind](https://github.com/jingyaogong/minimind) for its clear, educational LLM training pipeline.
+- [TeenLucifer/grpo_reproduce](https://github.com/TeenLucifer/grpo_reproduce/tree/master) for the GRPO/GSPO reproduction reference.
+- [Qwen2.5](https://arxiv.org/abs/2412.15115) for high-quality Qwen-series pretrained models.
+- [GSM8K](https://arxiv.org/abs/2110.14168) for high-quality math QA data.
 
 ## License
 
-Apache-2.0. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.
-
-
+Apache-2.0. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
