@@ -47,7 +47,7 @@ Reference KL 使用的近似形式：
 \mathrm{KL}(\pi_{ref} \| \pi_{\theta}) ~= \frac{\pi_{ref}}{\pi_{\theta}} - \log \frac{\pi_{ref}}{\pi_{\theta}} - 1
 ```
 
-**GRPO** 在 token level 应用 PPO-style clipping。它是一个简单且稳定的 group-relative baseline，但 token-level ratio 会对局部 token 概率变化较敏感，而 reward 实际上分配给整个句子的。在当前实验中，GRPO 生成的 responses 通常比 GSPO 和 CISPO 更短。
+**GRPO** 在 token level 应用 PPO-style clipping。它是一个简单且稳定的 group-relative baseline，但 token-level ratio 会对局部 token 概率变化较敏感，而 reward 实际上分配给整个 completion。在当前实验中，GRPO 生成的 responses 通常比 GSPO 和 CISPO 更短。
 
 ```math
 \begin{aligned}
@@ -67,7 +67,7 @@ J(\theta) &=
 \end{aligned}
 ```
 
-**GSPO** 将 ratio 移到 sequence level，以便让 policy update 更贴近 sequence-level rewards。在当前实现中，它的 KL 项也采用 sequence-averaged KL，而不是作为 token-level应用。Length-normalized sequence ratio 与 sequence KL 能降低单个 token spike 的影响，并避免 objective 直接随 response length 放大。在当前实验中，GSPO 相比 GRPO 更倾向于保留较长 reasoning。
+**GSPO** 将 ratio 移到 sequence level，以便让 policy update 更贴近 sequence-level rewards。在当前实现中，它的 KL 项也采用 sequence-averaged KL，而不是作为独立的 token-level objective term 应用。Length-normalized sequence ratio 与 sequence KL 能降低单个 token spike 的影响，并避免 objective 直接随 response length 放大。在当前实验中，GSPO 相比 GRPO 更倾向于保留较长 reasoning。
 
 ```math
 \begin{aligned}
@@ -166,13 +166,17 @@ git clone https://huggingface.co/datasets/openai/gsm8k
 git clone https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct models/Qwen2.5-1.5B-Instruct
 ```
 
-可选操作：
+当前提供的 training configs 默认开启 SwanLab tracking。训练前需要先运行 SwanLab login，或者在 config 中设置 `tracking.swanlab.enabled: false`：
+
+```bash
+swanlab login
+```
+
+可选清理：
 
 ```bash
 # clear the output
 rm -rf ./output
-# swanlab login
-swanlab login
 ```
 
 在 1 张 GPU 上启动 sampling worker：

@@ -148,12 +148,18 @@ Download the GSM8K and Qwen2.5-1.5B-Instruct model:
 git clone https://huggingface.co/datasets/openai/gsm8k
 git clone https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct models/Qwen2.5-1.5B-Instruct
 ```
-Optional:
+
+The provided training configs enable SwanLab tracking by default. Run SwanLab login before training, or set `tracking.swanlab.enabled: false` in the config:
+
+```bash
+swanlab login
+```
+
+Optional cleanup:
+
 ```bash
 #clear the output
 rm -rf ./output
-#swanlab login
-swanlab login
 ```
 
 Start the sampling worker on 1 GPU:
