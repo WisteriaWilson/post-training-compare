@@ -19,6 +19,7 @@ plots/*
 !plots/*.png
 reports/*
 !reports/.gitkeep
+!reports/*.md
 wandb/
 .swanlab/
 .DS_Store

@@ -1,5 +1,7 @@
 # LLM Post-Training Benchmark
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 Custom LLM RL post-training reproduction and comparison framework for math reasoning. This repo focuses on a minimal, inspectable implementation of **GRPO**, **GSPO**, and **CISPO** on **GSM8K**, with async rollout, policy synchronization, distributed training, and evaluation.
 
 ## Training Framework
@@ -29,7 +31,7 @@ flowchart LR
 
 The system separates training from inference. Prompts enter the inference engine, which samples responses and returns rollout samples with rewards plus old/reference logprobs. The training engine consumes those samples, runs distributed policy optimization with Accelerate + DeepSpeed, updates the policy, and syncs the latest policy back to the inference engine.
 
-The implementation uses asynchronous, bounded-staleness rollouts: the inference worker samples with the latest synced policy, while the trainer corrects updates using old-policy logprobs.
+The implementation uses asynchronous, bounded-staleness rollouts: the inference worker samples with the most recently synced policy checkpoint, which is refreshed every configured policy-sync interval, while the trainer corrects updates using old-policy logprobs.
 
 ## Algorithms
 
@@ -49,8 +51,8 @@ $$
 
 $$
 \begin{aligned}
-\rho_{i,t} &= \frac{\pi_\theta(o_{i,t}|q,o_{i<t})}{\pi_{old}(o_{i,t}|q,o_{i<t}}\\
-J(\theta) &= \frac{1}{G} \sum_{i=1}^G \frac{1}{|o_i|}\sum_{t=1}^{|o_i|} \{min[\rho_{i,t} A_{i,t}, clip(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_{i,t}] - \beta KL(\pi_{ref} || \pi_{\theta})\}
+\rho_{i,t} &= \frac{\pi_\theta(o_{i,t}|q,o_{i<t})}{\pi_{old}(o_{i,t}|q,o_{i<t})}\\
+J(\theta) &= \frac{1}{G} \sum_{i=1}^G \frac{1}{|o_i|}\sum_{t=1}^{|o_i|} \{\min[\rho_{i,t} A_{i,t}, \operatorname{clip}(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_{i,t}] - \beta KL(\pi_{ref} || \pi_{\theta})\}
 \end{aligned}
 $$
 
@@ -59,7 +61,7 @@ $$
 $$
 \begin{aligned}
 s_{i}(\theta) &= [\frac{\pi_\theta(o_{i,t}|q)}{\pi_{old}(o_{i,t}|q)}]^{\frac{1}{|o_i|}}\\
-J(\theta) &= \frac{1}{G} \sum_{i=1}^G  \{min[s_{i}(\theta) A_{i,t}, clip(s_{i}(\theta), 1-\epsilon, 1+\epsilon) A_{i,t}] - \beta KL(\pi_{ref} || \pi_{\theta})\}
+J(\theta) &= \frac{1}{G} \sum_{i=1}^G  \{\min[s_{i}(\theta) A_{i,t}, \operatorname{clip}(s_{i}(\theta), 1-\epsilon, 1+\epsilon) A_{i,t}] - \beta KL(\pi_{ref} || \pi_{\theta})\}
 \end{aligned}
 $$
 
@@ -67,7 +69,7 @@ $$
 
 $$
 \begin{aligned}
-J(\theta) &=   \frac{1}{\sum_{i=1}^G|o_i|}\sum_{i=1}^G\sum_{t=1}^{|o_i|} \{sg[clip(\rho_{i,t}, 1+\epsilon)] A_{i,t}\ln \pi_\theta(o_{i,t}|q,o_{i<t})  - \beta KL(\pi_{ref} || \pi_{\theta})\}
+J(\theta) &=   \frac{1}{\sum_{i=1}^G|o_i|}\sum_{i=1}^G\sum_{t=1}^{|o_i|} \left\{\operatorname{sg}[\operatorname{clip}(\rho_{i,t}, 1+\epsilon)] A_{i,t}\ln \pi_\theta(o_{i,t}|q,o_{i<t})  - \beta KL(\pi_{ref} || \pi_{\theta})\right\}
 \end{aligned}
 $$
 
@@ -88,6 +90,7 @@ Reward is computed by `src/rewards/math_rewards.py`:
 | Item | Setting |
 | --- | --- |
 | Hardware | 3 x AutoDL vGPU-32G |
+| model | qwen2.5-1.5B-Instruct |
 | Sampling GPU | GPU0 |
 | Training GPUs | GPU1 / GPU2 |
 | Training backend | Accelerate + DeepSpeed ZeRO-2 |
