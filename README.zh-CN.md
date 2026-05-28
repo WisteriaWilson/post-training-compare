@@ -52,8 +52,8 @@ Reference KL 使用的近似形式：
 ```math
 \begin{aligned}
 \rho_{i,t} &=
-\frac{\pi_\theta(o_{i,t}\mid q,o_{i,<t})}
-{\pi_{old}(o_{i,t}\mid q,o_{i,<t})} \\
+\frac{\pi_\theta(o_{i,t}\mid q,o_{i<t})}
+{\pi_{old}(o_{i,t}\mid q,o_{i<t})} \\
 J(\theta) &=
 \frac{1}{G} \sum_{i=1}^G \frac{1}{|o_i|}
 \sum_{t=1}^{|o_i|}
@@ -99,7 +99,7 @@ J(\theta) &=
 \mathrm{sg}\left[
 \mathrm{clip}(\rho_{i,t}, 1+\epsilon)
 \right]
-A_{i,t}\log \pi_\theta(o_{i,t}\mid q,o_{i,<t})
+A_{i,t}\log \pi_\theta(o_{i,t}\mid q,o_{i<t})
 - \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
 \right]
 \end{aligned}
