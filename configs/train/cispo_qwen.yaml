@@ -19,7 +19,7 @@ training:
   kl_beta: 0.04
   learning_rate: 1.0e-6
   lr_scheduler: cosine
-  min_learning_rate: 0.0
+  min_learning_rate:  1.0e-7
   distributed_backend: gloo
   gradient_accumulation_steps: 1
   gradient_checkpointing: true

@@ -44,15 +44,26 @@ $$
 Reference KL 使用的近似形式：
 
 $$
-KL(\pi_{ref} || \pi_{\theta}) ~= \frac{\pi_{ref}}{\pi_{\theta}} - \log \frac{\pi_{ref}}{\pi_{\theta}} - 1
+\mathrm{KL}(\pi_{ref} \| \pi_{\theta}) ~= \frac{\pi_{ref}}{\pi_{\theta}} - \log \frac{\pi_{ref}}{\pi_{\theta}} - 1
 $$
 
 **GRPO** 在 token level 应用 PPO-style clipping。它是一个简单且稳定的 group-relative baseline，但 token-level ratio 会对局部 token 概率变化较敏感，而 reward 实际上分配给整个句子的。在当前实验中，GRPO 生成的 responses 通常比 GSPO 和 CISPO 更短。
 
 $$
 \begin{aligned}
-\rho_{i,t} &= \frac{\pi_\theta(o_{i,t}|q,o_{i<t})}{\pi_{old}(o_{i,t}|q,o_{i<t}}\\
-J(\theta) &= \frac{1}{G} \sum_{i=1}^G \frac{1}{|o_i|}\sum_{t=1}^{|o_i|} \{min[\rho_{i,t} A_{i,t}, clip(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_{i,t}] - \beta KL(\pi_{ref} || \pi_{\theta})\}
+\rho_{i,t} &=
+\frac{\pi_\theta(o_{i,t}\mid q,o_{i,<t})}
+{\pi_{old}(o_{i,t}\mid q,o_{i,<t})} \\
+J(\theta) &=
+\frac{1}{G} \sum_{i=1}^G \frac{1}{|o_i|}
+\sum_{t=1}^{|o_i|}
+\left[
+\min\left(
+\rho_{i,t} A_{i,t},
+\mathrm{clip}(\rho_{i,t}, 1-\epsilon, 1+\epsilon) A_{i,t}
+\right)
+- \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
+\right]
 \end{aligned}
 $$
 
@@ -60,8 +71,20 @@ $$
 
 $$
 \begin{aligned}
-s_{i}(\theta) &= [\frac{\pi_\theta(o_{i,t}|q)}{\pi_{old}(o_{i,t}|q)}]^{\frac{1}{|o_i|}}\\
-J(\theta) &= \frac{1}{G} \sum_{i=1}^G  \{min[s_{i}(\theta) A_{i,t}, clip(s_{i}(\theta), 1-\epsilon, 1+\epsilon) A_{i,t}] - \beta KL(\pi_{ref} || \pi_{\theta})\}
+s_i(\theta) &=
+\left[
+\frac{\pi_\theta(o_i\mid q)}
+{\pi_{old}(o_i\mid q)}
+\right]^{\frac{1}{|o_i|}} \\
+J(\theta) &=
+\frac{1}{G} \sum_{i=1}^G
+\left[
+\min\left(
+s_i(\theta) A_{i,t},
+\mathrm{clip}(s_i(\theta), 1-\epsilon, 1+\epsilon) A_{i,t}
+\right)
+- \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
+\right]
 \end{aligned}
 $$
 
@@ -69,7 +92,16 @@ $$
 
 $$
 \begin{aligned}
-J(\theta) &=   \frac{1}{\sum_{i=1}^G|o_i|}\sum_{i=1}^G\sum_{t=1}^{|o_i|} \{sg[clip(\rho_{i,t}, 1+\epsilon)] A_{i,t}\ln \pi_\theta(o_{i,t}|q,o_{i<t})  - \beta KL(\pi_{ref} || \pi_{\theta})\}
+J(\theta) &=
+\frac{1}{\sum_{i=1}^G |o_i|}
+\sum_{i=1}^G \sum_{t=1}^{|o_i|}
+\left[
+\mathrm{sg}\left[
+\mathrm{clip}(\rho_{i,t}, 1+\epsilon)
+\right]
+A_{i,t}\log \pi_\theta(o_{i,t}\mid q,o_{i,<t})
+- \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
+\right]
 \end{aligned}
 $$
 
