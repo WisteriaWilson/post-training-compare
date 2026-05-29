@@ -1,10 +1,36 @@
-# LLM Post-Training Benchmark
+# Async LLM RL Post-Training System
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-面向数学推理的 LLM RL post-training 复现与对比框架。本 repo 聚焦于在 **GSM8K** 上实现一套最小、可检查的 **GRPO**、**GSPO** 和 **CISPO**，包含 async rollout、policy synchronization、distributed training 和 evaluation。
+面向数学推理的最小、可检查 LLM RL post-training 训练系统。
+本 repo 实现了 async rollout generation、bounded-staleness policy synchronization、自定义 GRPO/GSPO/CISPO objectives、distributed training，以及 GSM8K evaluation。
 
-## 训练框架
+## Highlights
+
+- **Async rollout worker**：将 generation 与 training 分离，并支持 rollout batch 预取。
+- **Bounded-staleness policy sync**：定期 reload 最新 policy checkpoint，同时 trainer 使用 old-policy logprobs 修正更新。
+- **Custom RL objectives**：直接用 PyTorch 实现 GRPO、GSPO 和 CISPO loss。
+- **Distributed training**：使用 Accelerate + DeepSpeed ZeRO-2 执行 policy optimization。
+- **Evaluation pipeline**：跟踪 answer accuracy、format accuracy、reward、KL、clip ratio 和 response length。
+
+## Key Results
+
+实验使用 `Qwen2.5-1.5B-Instruct`，在 3 张 AutoDL vGPU-32G 上训练，并在 GSM8K 上评估。
+
+| Algorithm | LR | Step 150 Answer Acc | Peak Answer Acc | Format Acc | Avg Response Len |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GRPO | 5e-7 | 0.6250 | 0.6625 | 0.9813 | 169.1 |
+| GSPO | 5e-7 | 0.6375 | 0.6938 | 0.9938 | 208.9 |
+| CISPO | 5e-7 | 0.7000 | 0.7188 | 0.9875 | 218.0 |
+| GRPO | 1e-6 | 0.6900 | 0.7100 | 0.9900 | 163.5 |
+| GSPO | 1e-6 | 0.6600 | 0.7100 | 0.9800 | 222.8 |
+| CISPO | 1e-6 | 0.7400 | 0.7600 | 0.9900 | 209.9 |
+
+![GSM8K eval metrics at lr=5e-7](plots/eval_metrics_lr5e-7.png)
+
+详细训练诊断、KL 行为、response length 分析和 eval sample count 说明见：[reports/gsm8k_results.md](reports/gsm8k_results.md)。
+
+## 系统架构
 
 ```mermaid
 flowchart LR
@@ -32,6 +58,14 @@ flowchart LR
 系统将 training 与 inference 分离。Prompts 进入 inference engine，由 inference engine 采样 responses，并返回包含 rewards、old/reference logprobs 的 rollout samples。Training engine 消费这些 samples，通过 Accelerate + DeepSpeed 执行 distributed policy optimization，更新 policy，并将最新 policy 同步回 inference engine。
 
 当前实现使用 asynchronous、bounded-staleness rollouts：inference worker 使用最近一次同步的 policy checkpoint 采样，该 checkpoint 会按配置的 policy-sync interval 定期刷新；trainer 则通过 old-policy logprobs 修正更新。
+
+## 这个项目展示什么
+
+- 构建一个小而完整的 LLM RL training loop，而不只是实现单个 loss function。
+- 通过 HTTP sampling worker 将 rollout generation 与 policy optimization 解耦。
+- 使用 policy-step tracking 和 old-policy logprobs 处理 stale rollout samples。
+- 在同一套训练框架下比较 token-level 与 sequence-level policy objectives。
+- 从训练和评估日志生成可复现 plots 与 report。
 
 ## 算法
 
@@ -115,7 +149,7 @@ Reward 由 `src/rewards/math_rewards.py` 计算：
 - Answer reward：如果 `<answer>` 中的最终数字与 gold answer 匹配，则为 `+1.0`，否则为 `-1.0`。
 - Total reward：`format_reward + answer_reward`。
 
-## 结果
+## 实验细节
 
 ### 实验设置
 
@@ -128,8 +162,6 @@ Reward 由 `src/rewards/math_rewards.py` 计算：
 | Training backend | Accelerate + DeepSpeed ZeRO-2 |
 | 训练步数 | 150 steps |
 | 时长 | About 40 minutes |
-
-![GSM8K eval metrics at lr=5e-7](plots/eval_metrics_lr5e-7.png)
 
 图中的曲线是评估的数据，不是每个 batch 的训练数据。在这些实验中，评估会在参数同步后运行，每 10 个 training steps 一次。
 

@@ -1,10 +1,36 @@
-# LLM Post-Training Benchmark
+# Async LLM RL Post-Training System
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Custom LLM RL post-training reproduction and comparison framework for math reasoning. This repo focuses on a minimal, inspectable implementation of **GRPO**, **GSPO**, and **CISPO** on **GSM8K**, with async rollout, policy synchronization, distributed training, and evaluation.
+A minimal, inspectable LLM reinforcement-learning post-training system for math reasoning.
+It implements async rollout generation, bounded-staleness policy synchronization, custom GRPO/GSPO/CISPO objectives, distributed training, and evaluation on GSM8K.
 
-## Training Framework
+## Highlights
+
+- **Async rollout worker**: separates generation from training and prefetches rollout batches.
+- **Bounded-staleness policy sync**: periodically reloads the latest policy checkpoint while the trainer corrects updates with old-policy logprobs.
+- **Custom RL objectives**: implements GRPO, GSPO, and CISPO losses directly in PyTorch.
+- **Distributed training**: runs policy optimization with Accelerate + DeepSpeed ZeRO-2.
+- **Evaluation pipeline**: tracks answer accuracy, format accuracy, reward, KL, clip ratio, and response length.
+
+## Key Results
+
+Experiments use `Qwen2.5-1.5B-Instruct` on GSM8K with 3 AutoDL vGPU-32G GPUs.
+
+| Algorithm | LR | Step 150 Answer Acc | Peak Answer Acc | Format Acc | Avg Response Len |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GRPO | 5e-7 | 0.6250 | 0.6625 | 0.9813 | 169.1 |
+| GSPO | 5e-7 | 0.6375 | 0.6938 | 0.9938 | 208.9 |
+| CISPO | 5e-7 | 0.7000 | 0.7188 | 0.9875 | 218.0 |
+| GRPO | 1e-6 | 0.6900 | 0.7100 | 0.9900 | 163.5 |
+| GSPO | 1e-6 | 0.6600 | 0.7100 | 0.9800 | 222.8 |
+| CISPO | 1e-6 | 0.7400 | 0.7600 | 0.9900 | 209.9 |
+
+![GSM8K eval metrics at lr=5e-7](plots/eval_metrics_lr5e-7.png)
+
+See the detailed report for training diagnostics, KL behavior, response-length analysis, and eval-sample-count notes: [reports/gsm8k_results.md](reports/gsm8k_results.md).
+
+## System Architecture
 
 ```mermaid
 flowchart LR
@@ -32,6 +58,14 @@ flowchart LR
 The system separates training from inference. Prompts enter the inference engine, which samples responses and returns rollout samples with rewards plus old/reference logprobs. The training engine consumes those samples, runs distributed policy optimization with Accelerate + DeepSpeed, updates the policy, and syncs the latest policy back to the inference engine.
 
 The implementation uses asynchronous, bounded-staleness rollouts: the inference worker samples with the most recently synced policy checkpoint, which is refreshed every configured policy-sync interval, while the trainer corrects updates using old-policy logprobs.
+
+## What This Project Demonstrates
+
+- Building a small but complete LLM RL training loop instead of only implementing a loss function.
+- Decoupling rollout generation from policy optimization through an HTTP sampling worker.
+- Handling stale rollout samples with policy-step tracking and old-policy logprobs.
+- Comparing token-level and sequence-level policy objectives under the same training framework.
+- Producing reproducible plots and reports from logged training and evaluation metrics.
 
 ## Algorithms
 
@@ -99,7 +133,7 @@ Reward is computed by `src/rewards/math_rewards.py`:
 - Answer reward: `+1.0` if the final number inside `<answer>` matches the gold answer, otherwise `-1.0`.
 - Total reward: `format_reward + answer_reward`.
 
-## Results
+## Experiment Details
 
 ### Experiment Setup
 
@@ -112,8 +146,6 @@ Reward is computed by `src/rewards/math_rewards.py`:
 | Training backend | Accelerate + DeepSpeed ZeRO-2 |
 | Training steps | 150 steps |
 | Wall-clock time | About 40 minutes |
-
-![GSM8K eval metrics at lr=5e-7](plots/eval_metrics_lr5e-7.png)
 
 The plotted curves are evaluation metrics, not per-batch training metrics. Evaluation is run after policy sync, every 10 training steps in these runs.
 
@@ -128,13 +160,12 @@ See detailed report: [reports/gsm8k_results.md](reports/gsm8k_results.md)
 
 ## Quick Start
 We recommend using uv for dependency management.
-Create virtual environment with Python 3.10：
-```bash
+Create a virtual environment with Python 3.10:
 
+```bash
 uv venv grpo --python 3.10
 source grpo/bin/activate
 ```
-
 
 Install dependencies:
 
