@@ -56,6 +56,6 @@ tracking:
   swanlab:
     enabled: true
     project: llm-post-training-benchmark
-    experiment_name: custom-grpo-qwen2.5-1.5b-cpuoffload
+    experiment_name: grpo-qwen2.5-1.5b
 
 output_dir: outputs/custom-grpo-qwen2.5-1.5b

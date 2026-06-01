@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -61,38 +62,40 @@ class CustomRLTrainer:
             self.model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=config.learning_rate)
         lr_scheduler_name = config.lr_scheduler.lower() if config.lr_scheduler else None
-        optimizer_steps = max(
+        self.optimizer_steps = max(
             1,
             (config.max_steps + config.gradient_accumulation_steps - 1)
             // config.gradient_accumulation_steps,
         )
         if lr_scheduler_name in (None, "", "constant"):
-            self.lr_scheduler = None
+            self.lr_scheduler_name = None
         elif lr_scheduler_name == "cosine":
-            self.lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-                self.optimizer,
-                T_max=optimizer_steps,
-                eta_min=config.min_learning_rate,
-            )
+            self.lr_scheduler_name = "cosine"
         else:
             raise ValueError(f"Unsupported lr_scheduler: {config.lr_scheduler}")
-        if self.lr_scheduler is None:
-            self.model, self.optimizer = self.accelerator.prepare(
-                self.model,
-                self.optimizer,
-            )
-        else:
-            self.model, self.optimizer, self.lr_scheduler = self.accelerator.prepare(
-                self.model,
-                self.optimizer,
-                self.lr_scheduler,
-            )
+        self.optimizer_step = 0
+        self.model, self.optimizer = self.accelerator.prepare(
+            self.model,
+            self.optimizer,
+        )
         self.optimizer.zero_grad(set_to_none=True)
         self.loss_fn = get_loss_fn(config.algorithm)
 
+    def base_optimizer(self):
+        return getattr(self.optimizer, "optimizer", self.optimizer)
+
     def current_learning_rate(self) -> float:
-        optimizer = getattr(self.optimizer, "optimizer", self.optimizer)
-        return float(optimizer.param_groups[0]["lr"])
+        return float(self.base_optimizer().param_groups[0]["lr"])
+
+    def update_learning_rate(self) -> None:
+        if self.lr_scheduler_name != "cosine":
+            return
+        progress = min(self.optimizer_step / self.optimizer_steps, 1.0)
+        learning_rate = self.config.min_learning_rate + 0.5 * (
+            self.config.learning_rate - self.config.min_learning_rate
+        ) * (1.0 + math.cos(math.pi * progress))
+        for param_group in self.base_optimizer().param_groups:
+            param_group["lr"] = learning_rate
 
     def train_batch(
         self,
@@ -125,8 +128,9 @@ class CustomRLTrainer:
             self.accelerator.backward(output.loss)
             if self.accelerator.sync_gradients:
                 self.optimizer.step()
-                if self.lr_scheduler is not None:
-                    self.lr_scheduler.step()
+                if not getattr(self.optimizer, "step_was_skipped", False):
+                    self.optimizer_step += 1
+                    self.update_learning_rate()
                 self.optimizer.zero_grad(set_to_none=True)
         return {
             "loss": float(output.loss.detach().cpu()),
