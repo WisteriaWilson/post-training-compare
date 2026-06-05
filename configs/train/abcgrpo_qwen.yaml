@@ -1,0 +1,61 @@
+model:
+  name_or_path: models/Qwen2.5-1.5B-Instruct
+  ref_name_or_path: models/Qwen2.5-1.5B-Instruct
+  dtype: bfloat16
+
+dataset:
+  name: gsm8k
+  path: datasets/gsm8k
+  subset: main
+  split: train
+  limit: 1024 #number of questions for training
+
+training:
+  algorithm: abcgrpo
+  group_size: 4  #batch size per GPU, must equal to generation.n
+  prompts_per_rank: 1 #number of question per batch in one GPU
+  reward_normalization: group
+  clip_epsilon: 0.2
+  kl_beta: 0.04
+  learning_rate: 5.0e-7
+  distributed_backend: nccl
+  gradient_accumulation_steps: 1
+  gradient_checkpointing: true
+  max_steps: 200
+  logging_steps: 1 #打印聚合日志和上传swanlab间隔
+  save_steps: 100
+
+generation:
+  max_new_tokens: 512
+  temperature: 0.7
+  top_p: 0.95
+  n: 4  #number of responses per prompt
+
+eval:
+  enabled: true
+  split: test
+  num_questions: 160
+  batch_size: 20
+
+rollout:
+  engine: hf-sampling-worker
+  host: 127.0.0.1
+  port: 8765
+  request_timeout_s: 3600
+  centralized: true #only rank0 request rollout from sampling worker
+  async_enabled: true
+  max_staleness_steps: 14
+  prefetch_batches: 5
+  sampling_device: cuda:0
+  old_policy_sync_interval: 10
+  checkpoint_dir: outputs/custom-abcgrpo-qwen2.5-1.5b/policy_sync
+
+#rollout batch size: prompts_per_rank * world_size(训练GPU个数)* generation.n
+
+tracking:
+  swanlab:
+    enabled: true
+    project: llm-post-training-benchmark
+    experiment_name: abcgrpo-lr5e-7
+
+output_dir: outputs/custom-abcgrpo-qwen2.5-1.5b

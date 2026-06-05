@@ -121,7 +121,7 @@ The response length difference should be tracked because very long responses can
 
 ## Evaluation Sample Count Note
 
-The exported eval curves appear to use different sample counts across learning-rate groups:
+The exported eval curves use different sample counts across learning-rate groups:
 
 - `lr=5e-7` metrics move in increments consistent with about 160 eval examples.
 - `lr=1e-6` metrics move in increments consistent with 100 eval examples.

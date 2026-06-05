@@ -162,10 +162,79 @@ def cispo_loss(
     )
 
 
+
+
+def abcgrpo_loss(
+    old_logprobs: torch.Tensor,
+    ref_logprobs: torch.Tensor,
+    new_logprobs: torch.Tensor,
+    attention_mask: torch.Tensor,
+    prompt_lengths: torch.Tensor,
+    advantages: torch.Tensor,
+    clip_epsilon: float = 0.2,
+    kl_beta: float = 0.04,
+) -> LossOutput:
+    old_lp, ref_lp, new_lp, mask = select_completion_region(
+        old_logprobs, ref_logprobs, new_logprobs, attention_mask, prompt_lengths
+    )
+    advantages = advantages.view(-1, 1).to(new_lp.dtype)
+    ratio = torch.exp(new_lp - old_lp)
+    clipped_ratio = torch.clamp(ratio, 1.0 - clip_epsilon, 1.0 + clip_epsilon)
+    policy_objective =  clipped_ratio * advantages
+    kl = kl_approx(ref_lp, new_lp)
+    token_loss = -(policy_objective - kl_beta * kl)
+    lengths = mask.sum(dim=1).clamp_min(1.0)
+    loss = ((token_loss * mask).sum(dim=1) / lengths).mean()
+    clipped = ((ratio < 1.0 - clip_epsilon) | (ratio > 1.0 + clip_epsilon)).to(mask.dtype)
+    clip_ratio = (clipped * mask).sum() / mask.sum().clamp_min(1.0)
+    return LossOutput(
+        loss,
+        masked_mean(kl, mask).detach(),
+        clip_ratio.detach(),
+        masked_mean(ratio, mask).detach(),
+    )
+
+def abccispo_loss(
+    old_logprobs: torch.Tensor,
+    ref_logprobs: torch.Tensor,
+    new_logprobs: torch.Tensor,
+    attention_mask: torch.Tensor,
+    prompt_lengths: torch.Tensor,
+    advantages: torch.Tensor,
+    clip_epsilon: float = 0.2,
+    kl_beta: float = 0.04,
+) -> LossOutput:
+    old_lp, ref_lp, new_lp, mask = select_completion_region(
+        old_logprobs, ref_logprobs, new_logprobs, attention_mask, prompt_lengths
+    )
+    advantages = advantages.view(-1, 1).to(new_lp.dtype)
+    ratio = torch.exp(new_lp - old_lp)
+    upper = 1.0 + clip_epsilon
+    q4_mask = (advantages < 0) & (ratio.detach() > upper)
+    capped_ratio = torch.clamp(ratio, max=1.0 + clip_epsilon).detach()
+    capped_ratio = torch.where(q4_mask, torch.zeros_like(capped_ratio), capped_ratio)
+    kl = kl_approx(ref_lp, new_lp)
+    loss = masked_mean(-(capped_ratio * advantages * new_lp - kl_beta * kl), mask)
+    clip_ratio = ((ratio > 1.0 + clip_epsilon).to(mask.dtype) * mask).sum()
+    clip_ratio = clip_ratio / mask.sum().clamp_min(1.0)
+    return LossOutput(
+        loss,
+        masked_mean(kl, mask).detach(),
+        clip_ratio.detach(),
+        masked_mean(ratio, mask).detach(),
+    )
+
+
+
+
+
+
 LOSS_REGISTRY: dict[str, Callable] = {
     "grpo": grpo_loss,
     "gspo": gspo_loss,
     "cispo": cispo_loss,
+    "abcgrpo": abcgrpo_loss,
+    "abccispo": abccispo_loss,
 }
 
 

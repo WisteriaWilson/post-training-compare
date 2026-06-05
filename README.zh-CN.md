@@ -131,7 +131,7 @@ J(\theta) &=
 \sum_{i=1}^G \sum_{t=1}^{|o_i|}
 \left[
 \mathrm{sg}\left[
-\mathrm{clip}(\rho_{i,t}, 1+\epsilon)
+\mathrm{min}(\rho_{i,t}, 1+\epsilon)
 \right]
 A_{i,t}\log \pi_\theta(o_{i,t}\mid q,o_{i\lt t})
 - \beta \mathrm{KL}(\pi_{ref} \| \pi_{\theta})
