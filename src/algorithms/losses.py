@@ -209,7 +209,7 @@ def abccispo_loss(
     )
     advantages = advantages.view(-1, 1).to(new_lp.dtype)
     ratio = torch.exp(new_lp - old_lp)
-    upper = 1.0 + clip_epsilon
+    upper = 1.8
     q4_mask = (advantages < 0) & (ratio.detach() > upper)
     capped_ratio = torch.clamp(ratio, max=1.0 + clip_epsilon).detach()
     capped_ratio = torch.where(q4_mask, torch.zeros_like(capped_ratio), capped_ratio)
